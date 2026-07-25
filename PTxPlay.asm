@@ -79,7 +79,11 @@ beginning:
 	LD A,1 ;PT3,ABC,NotLooped
 
 	LD (START+12),A
-	CALL START
+	
+	LD HL,MDLADDR + 0x19A7
+	call INIT
+	
+	; CALL START
 LOOP
 	EI		; При использовании прерываний
 	HALT		; При использовании прерываний
@@ -259,14 +263,12 @@ INIT
 L20	LD A,6
 L21	LD (Version),A
 	PUSH AF ;VolTable version
-	CP 4
-
-	; LD A,(IX+99-100) ;TONE TABLE NUMBER		; OK
+	; FIX: адрес считаем ДО CP 4, чтобы CY от CP 4 дожил до RLA (add hl,bc портит перенос)
 	ld	hl, (rIX)
 	ld	bc, 99-100
 	add	hl, bc
-	ld	a, (hl)
-
+	CP 4			; A=Version -> CY = Version<4
+	ld	a, (hl)		; A = номер тоновой таблицы; LDA флаги не трогает
 	RLA
 	AND 7
 	PUSH AF ;NoteTable number
@@ -1023,18 +1025,21 @@ PD_ORN	CALL SETORN
 	JP PD_LOOP
 
 PD_ESAM
-	; LD (IX-12+CHP.Env_En),A	; OK
+	; FIX: сохранить A+Z (для CALL NZ) и E (для SETENV) через IX-доступы
+	push	af
+	push	de
+	; LD (IX-12+CHP.Env_En),A
 	ld	hl, (rIX)
 	ld	de, -12+CHP.Env_En
 	add	hl, de
 	ld	(hl), a
-
-	; LD (IX-12+CHP.PsInOr),A	; OK
+	; LD (IX-12+CHP.PsInOr),A
 	ld	hl, (rIX)
 	ld	de, -12+CHP.PsInOr
 	add	hl, de
 	ld	(hl), a
-
+	pop	de
+	pop	af
 	CALL NZ,SETENV
 	JP PD_SAM_
 
@@ -1277,8 +1282,8 @@ PrNote	LD A,#3E
 	sbc	a, d
 	ld	h, a
 
-	; LD (IX-12+CHP.TnDelt),L	; OK
-	; LD (IX-12+CHP.TnDelt+1),H	; OK
+	; LD (IX-12+CHP.TnDelt),L	; FIX: не хватало закрывающего ex de,hl -> HL=TnDelt
+	; LD (IX-12+CHP.TnDelt+1),H
 	push	bc
 	ex	de, hl
 	ld	hl, (rIX)
@@ -1287,7 +1292,9 @@ PrNote	LD A,#3E
 	ld	(hl), e
 	inc	hl
 	ld	(hl), d
+	ex	de, hl		; FIX: вернуть HL=TnDelt (оригинал LD (IX+d),L/H его сохранял)
 	pop	bc
+	ld	(SLIDE_TMP), hl	; FIX: сохранить TnDelt — PrSlide и EX AF,AF' ниже портят HL
 
 	POP DE
 Version EQU $+1
@@ -1316,6 +1323,7 @@ OLDPRTM LD A,#3E
 	ex 	(sp), hl
 	ld 	(rAF1), hl
 	pop 	af
+	ld	hl, (SLIDE_TMP)	; вернуть HL=TnDelt (LHLD флаг-нейтрален -> ZF от EX AF,AF' цел)
 
 	JP Z,NOSIG
 	EX DE,HL
@@ -2185,23 +2193,24 @@ CH_EXIT LD HL,AYREGS+Mixer
 	RRCA
 	LD (HL),A
 	POP HL
+	ld	(TONE_TMP), hl	; FIX: тон обязан дожить до RET, IX-доступы ниже портят HL
 	XOR A
 
-	; OR (IX+CHP.COnOff)		; OK
-	push	hl		; без этого точно глючит!
+	; OR (IX+CHP.COnOff)
 	ld	hl, (rIX)
 	ld	de, CHP.COnOff
 	add	hl, de
 	or	(hl)
-	pop	hl		; без этого точно глючит!
+	ld	hl, (TONE_TMP)	; вернуть тон (LHLD флаги не трогает)
 
 	RET Z
 
-	; DEC (IX+CHP.COnOff)		; OK
+	; DEC (IX+CHP.COnOff)
 	ld	hl, (rIX)
 	ld	de, CHP.COnOff
 	add	hl, de
 	dec	(hl)
+	ld	hl, (TONE_TMP)	; вернуть тон (Z от dec сохраняется)
 
 	RET NZ
 
@@ -2236,12 +2245,13 @@ CH_EXIT LD HL,AYREGS+Mixer
 	ld	a, (hl)
 
 CH_ONDL
-	; LD (IX+CHP.COnOff),A		; OK
+	; LD (IX+CHP.COnOff),A
 	ld	hl, (rIX)
 	ld	de, CHP.COnOff
 	add	hl, de
 	ld	(hl), a
 
+	ld	hl, (TONE_TMP)	; вернуть тон перед финальным RET
 	RET
 
 PLAY	XOR A
@@ -2782,11 +2792,14 @@ MDLADDR EQU $
 	; incbin	"Music/Ishma - Love (1999).pt3"
 	; incbin	"Music/Karbofos - Zima, Moroz & pol-litra (2006) (Forever 7, 6).pt3"
 	; incbin	"Music/aGGreSSor - Our Summer (2021) (Chaos Constructions Summer 2021, 6).pt3"
-	incbin	"Music/Davos - 'Sannikov theme (1999).pt3"
+	; incbin	"Music/Davos - 'Sannikov theme (1999).pt3"
 	; incbin 	"Music/VAN - KAMUSHEK (2000).pt3"
+	incbin	"Music/000!   Nik-O -.p"
 	
 endprog:
 	savebin "PTxPlay.bin", startprog, endprog - startprog
 
+SLIDE_TMP: dw 0
+TONE_TMP: dw 0	; FIX: сохранение тона в хвосте CHREGS
 rAF1:	dw	0	; Временное хранение AF'
 rIX:	dw	0	; Аналог регистра IX
